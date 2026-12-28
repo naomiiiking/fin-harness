@@ -11,6 +11,7 @@ use anyhow::{anyhow, Context as _, Result};
 use anthropic::types::beta::messages::{
     BetaFallbacksParam, BetaMessageParam, BetaOutputConfig, BetaToolUnion, MessageCreateParams,
 };
+use anthropic::types::models::{ModelInfoLifecycle, ModelListParams};
 use anthropic::Client;
 use serde_json::{json, Value};
 
@@ -37,6 +38,28 @@ impl Anthropic {
             .enable_all()
             .build()?;
         Ok(Self { rt, client, model, effort })
+    }
+
+    /// Models this account can use, newest first.
+    pub fn list_models(&self) -> Result<Vec<String>> {
+        let page = self
+            .rt
+            .block_on(async { self.client.models().list(ModelListParams::new().limit(1000)).await })
+            .map_err(|e| anyhow!("can't list Anthropic models: {e}"))?;
+        Ok(page
+            .data
+            .iter()
+            .filter(|m| m.lifecycle != ModelInfoLifecycle::Retired)
+            .map(|m| m.id.clone())
+            .collect())
+    }
+
+    /// Check that a model exists, resolving an alias to its full id.
+    pub fn resolve_model(&self, name: &str) -> Result<String> {
+        self.rt
+            .block_on(async { self.client.models().retrieve(name).await })
+            .map(|m| m.id.clone())
+            .map_err(|e| anyhow!("can't use Anthropic model `{name}`: {e}"))
     }
 
     /// Server-side refusal fallback is only accepted by the Claude 5.x line.

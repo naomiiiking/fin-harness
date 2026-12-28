@@ -2,6 +2,9 @@
 //! Schema) and runs against a JSON input, returning text for the model.
 
 mod bash;
+mod edit;
+pub mod glob;
+mod grep;
 mod list;
 mod read;
 mod write;
@@ -41,6 +44,10 @@ pub trait Tool {
         false
     }
     fn run(&self, input: &Value, ctx: &ToolCtx) -> Result<String>;
+    /// Metadata from the last `run` (e.g. an MCP server's timing), if any.
+    fn last_meta(&self) -> Option<Value> {
+        None
+    }
 }
 
 pub struct Registry {
@@ -53,10 +60,29 @@ impl Registry {
             tools: vec![
                 Box::new(read::Read),
                 Box::new(write::Write),
+                Box::new(edit::Edit),
                 Box::new(list::List),
                 Box::new(bash::Bash),
+                Box::new(grep::Grep),
+                Box::new(glob::Glob),
             ],
         }
+    }
+
+    /// Keep only the named tools (unknown names are an error).
+    pub fn retain(&mut self, names: &[String]) -> Result<()> {
+        for n in names {
+            if !self.tools.iter().any(|t| &t.spec().name == n) {
+                let have: Vec<String> = self.tools.iter().map(|t| t.spec().name).collect();
+                return Err(anyhow!("unknown tool `{n}` (available: {})", have.join(", ")));
+            }
+        }
+        self.tools.retain(|t| names.contains(&t.spec().name));
+        Ok(())
+    }
+
+    pub fn push(&mut self, tool: Box<dyn Tool>) {
+        self.tools.push(tool);
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
@@ -128,6 +154,33 @@ mod tests {
         assert!(out.contains("     3\tline 3") && out.contains("     4\tline 4"));
         assert!(!out.contains("line 5\n     "));
         assert!(out.contains("6 more lines; continue with offset=5"));
+    }
+
+    #[test]
+    fn edit_requires_approval_and_a_unique_match() {
+        let (ctx, dir) = ctx();
+        let reg = Registry::default_tools();
+        let edit = reg.get("edit").unwrap();
+        assert!(edit.needs_approval());
+        let file = dir.join("edit.txt");
+        std::fs::write(&file, "foo bar foo\n").unwrap();
+        let read = || std::fs::read_to_string(&file).unwrap();
+
+        for (old, new, msg) in [
+            ("foo", "x", "occurs 2 times"),
+            ("nope", "x", "not found"),
+            ("", "x", "must not be empty"),
+            ("bar", "bar", "identical"),
+        ] {
+            let err = edit.run(&json!({"path": "edit.txt", "old_text": old, "new_text": new}), &ctx).unwrap_err();
+            assert!(err.to_string().contains(msg), "{err}");
+            assert_eq!(read(), "foo bar foo\n");
+        }
+
+        edit.run(&json!({"path": "edit.txt", "old_text": "bar", "new_text": "baz"}), &ctx).unwrap();
+        assert_eq!(read(), "foo baz foo\n");
+        edit.run(&json!({"path": "edit.txt", "old_text": "foo", "new_text": "q", "replace_all": true}), &ctx).unwrap();
+        assert_eq!(read(), "q baz q\n");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! returns one neutral assistant message. Adding a backend = one new file.
 
 pub mod anthropic;
+pub mod ollama;
 pub mod openai;
 
 use std::time::Duration;
